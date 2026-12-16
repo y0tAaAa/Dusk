@@ -61,6 +61,7 @@ const thoughts=[
 let g, held={}, debug=false, muted=false;
 function init(scene=1,carry=null,boss=false){
  const end=[0,1780,2760,3450][scene];
+ if(scene===1)bgm.rewind();
  held={};
  g={scene,mode:'play',magic:scene===3,element:carry?carry.element:0,score:carry?carry.score.slice():[0,0,0],step:0,boss:false,
  paused:false,menu:0,hover:-1,cam:boss?end-320:0,left:boss?end-320:0,right:end,end,t:0,clock:0,age:0,freeze:0,shake:0,flash:0,choice:0,order:[0,1,2],
@@ -220,6 +221,7 @@ function progress(){
   }
  }
 }
+function nextMusic(){return g.next===3?['field','fight','boss']:['field','fight']}
 function amp(){return g.p.rift?1.5:1}
 function mult(){return Math.min(2.5,100/g.p.res)}
 function pain(){
@@ -437,7 +439,10 @@ function tick(){
  g.age+=dt;
  if(g.mode!=='feeling')g.clock+=dt;
  if(g.mode==='cinema'){if(g.age+1e-6>=filmLengths[g.film])finishCut();return}
- if(g.mode==='fade'){if(g.age>.72)enterScene(g.next,g);return}
+ if(g.mode==='fade'){if(g.age>.72){setMode('card');bgm.prepare(nextMusic())}return}
+ // Loading card between chapters: at least 3.5 s, longer only while the
+ // next scene's music is still buffering, and never more than 9 s.
+ if(g.mode==='card'){if(g.age>=3.5&&(bgm.ready(nextMusic())||g.age>9))enterScene(g.next,g);return}
  if(g.mode==='outro'){
   const p=g.p,e=g.enemies[0];
   if(g.age>1.1&&e.state==='last'){e.state='knock';p.swing=0;sound('slam');g.shake=.35;g.flash=.16;effect('hurt',p.x,p.y-11,-p.face,0);p.vy=-114;p.vx=e.face*144;p.ground=false}
@@ -3123,7 +3128,7 @@ function hud(){
  }
  if(g.scene===1){
   let s=canTalk()?'[F]  Talk to Rukfos':!g.step?'[A] [D]  Move to Rukfos':g.enemies.length?
-  (nearest.y<128?'[SPACE]  Jump up and strike the target':'[LEFT CLICK]  Strike three times'):
+  (nearest&&nearest.y<128?'[SPACE]  Jump up and strike the target':'[LEFT CLICK]  Strike three times'):
   g.step===1?'[SPACE]  Jump twice across the gap':'[SHIFT]  Dash to Rukfos';
   info(s,163)
  }else if(!g.boss){
@@ -3190,6 +3195,17 @@ function draw(){
  const t=g.clock;
  if(g.mode==='title'){titleScreen();if(g.help)controls()}
  else if(g.mode==='cinema'){movie();if(g.paused)controls()}
+ else if(g.mode==='card'){
+  const n=g.next,k=Math.min(1,g.age/.6),fill=Math.min(1,g.age/3.5)*(bgm.ready(nextMusic())?1:.92);
+  box(0,0,320,180,'#07060f');flurry(g.clock,true,24);
+  ctx.globalAlpha=k;
+  center(['','I','II','III'][n],50,gold,2,3);
+  box(124,82,72,1,'#654738');diamond(160,82,gold);
+  center(['','KRETGER','THAT NIGHT','ERLEND'][n],92,white,2);
+  center(['','','The village is burning.','Three nights later.'][n],108,'#ba9680');
+  box(110,146,100,1,'#2a2236');box(110,146,round(100*fill),1,gold);
+  ctx.globalAlpha=1;if(g.paused)controls()
+ }
  else if(g.mode==='end'){
   box(0,0,320,180,'#05050b');ctx.globalAlpha=Math.min(1,g.age*.8);
   center('End of chapter',75,white,1,2);box(127,101,66,1,'#654738');diamond(160,101,gold);
@@ -3241,9 +3257,10 @@ function draw(){
 // fails to load, that mode falls back to the synthesized score below.
 // Plain <audio> elements, so it also works when opened straight from disk.
 const bgm=(()=>{
- const files={title:'Dusk 01 clean.wav',village:'Dusk 02 clean.wav',fire:'Dusk 03 clean.wav',city:'Dusk 04 clean.wav',boss:'fighting_theme.wav',end:'Dusk 06 clean.wav'};
- const level={title:.55,village:.5,fire:.55,city:.5,boss:.6,end:.55};
- const tracks={};let unlocked=false,current='';
+ // Dusk 04 is left out on purpose: the recording came out badly.
+ const files={title:'Dusk 01 clean.wav',load:'Dusk 02 clean.wav',field:'Dusk 03 clean.wav',fight:'Dusk 06 clean.wav',boss:'fighting_theme.wav'};
+ const level={title:.55,load:.5,field:.5,fight:.55,boss:.6};
+ const tracks={};let unlocked=false,current='',lastFight=-9;
  function get(k){
   if(!tracks[k]){
    const a=new Audio();a.src=encodeURI(files[k]);a.loop=true;a.preload='none';a.volume=0;
@@ -3257,11 +3274,15 @@ const bgm=(()=>{
   const m=g.mode,p=g.p;
   if(m==='title')return ['title',1];
   if(m==='cinema'&&g.film==='prologue')return ['title',g.paused?.25:.85];
-  if(m==='end')return ['end',g.age>2.5?1:0];
+  if(m==='card')return ['load',g.paused?.25:1];
+  if(m==='end')return ['title',g.age>2.5?1:0];
   if(m==='cinema'||m==='feeling'||m==='fade'||m==='death')return [current,0];
   if(m==='talk'&&g.dialog===3)return [current,0];
-  let k=g.boss?'boss':['','village','fire','city'][g.scene];
-  if(m==='outro')return [k,Math.max(0,1-g.age*.4)];
+  // Fights get their own theme; it lingers a moment after the last foe falls
+  // so a cleared wave does not flip straight back to the running music.
+  if(g.enemies.some(e=>e.type!=='dummy'&&e.hp>0))lastFight=g.clock;
+  let k=g.boss?'boss':g.clock-lastFight<1.6?'fight':'field';
+  if(m==='outro')return ['boss',Math.max(0,1-g.age*.4)];
   let v=g.paused?.25:p.rift?.55:p.pain?.6:m==='talk'?.7:1;
   return [k,v]
  }
@@ -3278,9 +3299,20 @@ const bgm=(()=>{
    x.a.volume=clamp(0,x.v,1);
    if(x.v>0&&x.a.paused&&!x.bad)x.a.play().catch(()=>{});
    if(!x.v&&!x.a.paused)x.a.pause();
-   // A silent track that is no longer wanted starts from the top next time.
-   if(!x.v&&id!==current&&x.a.currentTime)x.a.currentTime=0
   }
+ }
+ // A new run starts every in-game track from the top. Within a run, the
+ // field and fight themes pick up where they left off.
+ function rewind(){
+  lastFight=-9;
+  for(const id of ['load','field','fight','boss'])if(tracks[id]&&tracks[id].a.paused)tracks[id].a.currentTime=0
+ }
+ // The loading card asks for the next scene's music and waits for it.
+ function prepare(ids){
+  for(const id of ids){const x=get(id);if(x.a.preload!=='auto'){x.a.preload='auto';if(!x.a.readyState)x.a.load()}}
+ }
+ function ready(ids){
+  return off||muted||ids.every(id=>{const x=get(id);return x.bad||x.a.readyState>=3})
  }
  // Frames stop in a hidden tab, so cut the music here rather than in update().
  document.addEventListener('visibilitychange',()=>{
@@ -3291,7 +3323,7 @@ const bgm=(()=>{
  function active(){const t=tracks[current];return !!(t&&!t.bad&&unlocked&&!muted&&!off)}
  const off=/[?&]nomusic/.test(location.search);
  function state(){return Object.entries(tracks).map(([k,t])=>k+(t.bad?" ERR":t.a.paused?" -":" >")+" "+t.v.toFixed(2)+" "+t.a.currentTime.toFixed(0)+"s").join("  ")}
- return {update,unlock,active,state}
+ return {update,unlock,active,state,rewind,prepare,ready}
 })();
 // The same falling phrase moves from the village lute to Erlend's bells.
 // Notes and effects use the audio clock, independent of the display rate.
@@ -3655,7 +3687,7 @@ const {openSound,clearSound,sound,music}=(()=>{
   let mode=g.boss?(g.enemies[0]?.phase===2?5:4):g.scene;
   if(g.mode==='talk'&&g.dialog===3)mode=6;
   if(g.mode==='feeling')mode=7;
-  if(['end','death','outro','fade'].includes(g.mode))mode=0;
+  if(['end','death','outro','fade','card'].includes(g.mode))mode=0;
   if(mode!==track){
    next=now+.018;index=0;track=mode;
    if(mode===7)bell(86,next,.029,4,fx)
